@@ -1,12 +1,13 @@
 """Benchmarks API endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, BackgroundTasks
 from typing import Optional, List
 
 from pydantic import BaseModel, Field
 
 from app.core.auth import SessionData
 from app.core.benchmark_engine import run_synthetic_benchmark
+from app.core.database import get_db, AsyncSession, AsyncSessionLocal
 
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
 
@@ -28,7 +29,6 @@ class BenchmarkResponse(BaseModel):
     model_id: int
     name: str
     status: str
-    created_at: str
     result_json: Optional[dict] = None
 
     model_config = {"protected_namespaces": (), "from_attributes": True}
@@ -94,25 +94,26 @@ async def run_synthetic_benchmark(
     return result
 
 
-async def run_benchmark_task(benchmark_id: int, db_session) -> None:
+async def run_benchmark_task(benchmark_id: int) -> None:
     """Background task: run benchmark and store results in DB.
 
     Parameters
     ----------
     benchmark_id : int
         Database benchmark ID.
-    db_session : AsyncSession
-        SQLAlchemy async session for persisting results.
     """
-    from app.core.database import get_async_session
-    from app.models.benchmarks import Benchmark
+    import json
+    from app.models import Benchmark
 
-    async with get_async_session() as session:
+    async with AsyncSessionLocal() as session:
         result = await session.get(Benchmark, benchmark_id)
         if not result:
             return
 
-        config = result.config_json or {}
+        config = result.config_json or "{}"
+        # Parse to dict if string
+        if isinstance(config, str):
+            config = json.loads(config)
         # Override with task-specific config if needed
         config["benchmark_id"] = benchmark_id
 
@@ -155,9 +156,30 @@ async def create_benchmark(
 @router.post("/{benchmark_id}/run", response_model=BenchmarkResponse)
 async def run_benchmark(
     benchmark_id: int,
+    background_tasks: BackgroundTasks,
 ) -> BenchmarkResponse:
-    """Start benchmark execution (async background)."""
-    ...
+    """Start benchmark execution (async background).
+
+    Triggers the synthetic benchmark execution in the background.
+    The benchmark status will be updated to "completed" with results
+    once the background task finishes.
+    """
+    from app.models import Benchmark
+
+    # Verify benchmark exists using its own session
+    async with AsyncSessionLocal() as session:
+        result = await session.get(Benchmark, benchmark_id)
+        if not result:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Benchmark not found",
+            )
+
+    # Trigger background task to run benchmark (no db_session argument needed)
+    background_tasks.add_task(run_benchmark_task, benchmark_id)
+
+    # Return current benchmark state
+    return result
 
 
 @router.delete("/{benchmark_id}", status_code=status.HTTP_204_NO_CONTENT)

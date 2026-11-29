@@ -1,6 +1,7 @@
 # Backend tests
 import os
 import pytest
+import asyncio
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import (
@@ -186,6 +187,53 @@ class TestBenchmarks:
         assert benchmark.model_id == model.id
         assert benchmark.status == "pending"
 
+
+class TestBenchmarksRun:
+    @pytest.mark.asyncio
+    async def test_run_benchmark(self, client, db_session):
+        """Test running a benchmark via API endpoint."""
+        from app.models import Benchmark, Model
+        import json
+        
+        # Create a model
+        model = Model(name='test-model', architecture='test')
+        db_session.add(model)
+        await db_session.commit()
+        await db_session.refresh(model)
+        
+        # Create a benchmark linked to the model
+        benchmark = Benchmark(
+            name='test-benchmark', model_id=model.id, workload_type='synthetic', 
+            config_json=json.dumps({})
+        )
+        db_session.add(benchmark)
+        await db_session.commit()
+        await db_session.refresh(benchmark)
+        
+        # Run the benchmark via API
+        response = await client.post(f'/api/benchmarks/{benchmark.id}/run')
+        assert response.status_code == 200
+        data = response.json()
+        assert data['id'] == benchmark.id
+        assert data['status'] == 'pending'  # Should start pending, background task will complete it
+        
+        # Poll until completed (with timeout)
+        for _ in range(50):
+            await asyncio.sleep(0.1)
+            get_response = await client.get(f'/api/benchmarks/{benchmark.id}')
+            assert get_response.status_code == 200
+            data = get_response.json()
+            if data['status'] == 'completed':
+                break
+        
+        assert data['status'] == 'completed'
+        assert data['result_json'] is not None
+        # Verify result has token throughput, latency, memory tracking
+        result = data['result_json']
+        assert 'token_throughput_tokens_s' in result
+        assert 'ttft_latency_s' in result
+        assert 'tpot_latency_s' in result
+        assert 'peak_memory_mb' in result
 
 class TestHardware:
     @pytest.mark.asyncio
