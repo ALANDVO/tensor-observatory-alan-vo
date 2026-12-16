@@ -1,6 +1,7 @@
 """Database connection and session management."""
 
 from contextlib import asynccontextmanager
+from sqlalchemy import Engine, StaticPool, event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -8,18 +9,27 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy import event
-from sqlalchemy.engine import Engine
 
 from app.core.config import get_settings
 
 settings = get_settings()
 
-engine: AsyncEngine = create_async_engine(
-    settings.database_url,
-    echo=settings.debug,
-    future=True,
-    pool_pre_ping=True,
+# Use StaticPool for in-memory SQLite to ensure database sharing
+# between test and app sessions. For file-based databases, use the default pool.
+if settings.database_url and "sqlite" in settings.database_url and "/:memory:" in settings.database_url:
+    engine: AsyncEngine = create_async_engine(
+        settings.database_url,
+        echo=settings.debug,
+        future=True,
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+else:
+    engine: AsyncEngine = create_async_engine(
+        settings.database_url,
+        echo=settings.debug,
+        future=True,
+        pool_pre_ping=True,
 )
 
 # Enable foreign keys for SQLite
