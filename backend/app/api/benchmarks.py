@@ -6,8 +6,9 @@ from typing import Optional, List
 from pydantic import BaseModel, Field
 
 from app.core.auth import SessionData
-from app.core.benchmark_engine import run_synthetic_benchmark
 from app.core.database import get_db, AsyncSession, AsyncSessionLocal
+from datetime import datetime, timezone
+
 
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
 
@@ -37,6 +38,17 @@ class BenchmarkResponse(BaseModel):
 class BenchmarkListResponse(BaseModel):
     items: List[BenchmarkResponse]
     total: int
+
+    model_config = {"protected_namespaces": (), "from_attributes": True}
+
+
+class BenchmarkExportResponse(BaseModel):
+    benchmark_id: int
+    name: str
+    status: str
+    result_json: Optional[dict] = None
+    config: Optional[dict] = None
+    exported_at: str
 
     model_config = {"protected_namespaces": (), "from_attributes": True}
 
@@ -80,7 +92,11 @@ async def run_synthetic_benchmark(
     from app.core.benchmark_engine import _synthetic_token_stream
 
     # Run the synthetic token stream (CPU-bound, deterministic)
-    result = _synthetic_token_stream(
+    import asyncio
+    loop = asyncio.get_event_loop()
+    result = await loop.run_in_executor(
+        None,
+        _synthetic_token_stream,
         num_tokens,
         ttft_ms,
         tpot_ms,
@@ -94,18 +110,19 @@ async def run_synthetic_benchmark(
     return result
 
 
-async def run_benchmark_task(benchmark_id: int) -> None:
+async def run_benchmark_task(benchmark_id: int, db: AsyncSession) -> None:
     """Background task: run benchmark and store results in DB.
 
     Parameters
     ----------
     benchmark_id : int
         Database benchmark ID.
+    db : AsyncSession
+        Database session for reading/writing benchmark data.
     """
-    import json
     from app.models import Benchmark
 
-    async with AsyncSessionLocal() as session:
+    async with db as session:
         result = await session.get(Benchmark, benchmark_id)
         if not result:
             return
@@ -113,6 +130,7 @@ async def run_benchmark_task(benchmark_id: int) -> None:
         config = result.config_json or "{}"
         # Parse to dict if string
         if isinstance(config, str):
+            import json
             config = json.loads(config)
         # Override with task-specific config if needed
         config["benchmark_id"] = benchmark_id
@@ -121,8 +139,8 @@ async def run_benchmark_task(benchmark_id: int) -> None:
         benchmark_result = await run_synthetic_benchmark(benchmark_id, config)
 
         # Store results as JSON
-        result.status = "completed"
         result.result_json = benchmark_result
+        result.status = "completed"
         result.error_message = None
         await session.commit()
 
@@ -157,6 +175,7 @@ async def create_benchmark(
 async def run_benchmark(
     benchmark_id: int,
     background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
 ) -> BenchmarkResponse:
     """Start benchmark execution (async background).
 
@@ -166,17 +185,16 @@ async def run_benchmark(
     """
     from app.models import Benchmark
 
-    # Verify benchmark exists using its own session
-    async with AsyncSessionLocal() as session:
-        result = await session.get(Benchmark, benchmark_id)
-        if not result:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Benchmark not found",
-            )
+    # Verify benchmark exists using the injected db session
+    result = await db.get(Benchmark, benchmark_id)
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Benchmark not found",
+        )
 
-    # Trigger background task to run benchmark (no db_session argument needed)
-    background_tasks.add_task(run_benchmark_task, benchmark_id)
+    # Trigger background task to run benchmark, passing the db session
+    background_tasks.add_task(run_benchmark_task, benchmark_id, db)
 
     # Return current benchmark state
     return result
@@ -185,6 +203,45 @@ async def run_benchmark(
 @router.delete("/{benchmark_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_benchmark(
     benchmark_id: int,
+    db: AsyncSession = Depends(get_db),
 ) -> None:
     """Delete a benchmark (admin only)."""
     await db.commit()
+
+
+@router.get("/{benchmark_id}/export", response_model=BenchmarkExportResponse)
+async def export_benchmark(
+    benchmark_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> BenchmarkExportResponse:
+    """Export benchmark results as JSON.
+
+    Returns the benchmark's result data including token throughput,
+    latency (TTFT, TPOT), and memory tracking information.
+    """
+    from app.models import Benchmark
+
+    result = await db.get(Benchmark, benchmark_id)
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Benchmark not found",
+        )
+
+    # Parse config_json if it's a string
+    config = None
+    if result.config_json:
+        if isinstance(result.config_json, str):
+            import json
+            config = json.loads(result.config_json)
+        else:
+            config = result.config_json
+
+    return BenchmarkExportResponse(
+        benchmark_id=result.id,
+        name=result.name,
+        status=result.status,
+        result_json=result.result_json,
+        config=config,
+        exported_at=datetime.now(timezone.utc).isoformat(),
+    )
