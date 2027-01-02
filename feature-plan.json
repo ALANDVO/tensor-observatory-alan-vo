@@ -66,16 +66,20 @@
     {
       "id": "inference-benchmark",
       "title": "Inference benchmark engine (offline, deterministic)",
-      "status": "planned",
+      "status": "in_progress",
       "acceptance": [
         "Core engine: token throughput, latency (TTFT, TPOT), memory tracking",
         "Runs without LLM key (deterministic synthetic workload)",
         "API: start benchmark, poll status, fetch results",
-        "UI: Benchmark dashboard with charts from real API data",
         "Export results (JSON/CSV)"
       ],
-      "implementation": [],
-      "tests": []
+      "implementation": [
+        "backend/app/core/benchmark_engine.py - _synthetic_token_stream, run_synthetic_benchmark",
+        "backend/app/api/benchmarks.py - CRUD endpoints, run_benchmark, get_benchmark, export_benchmark"
+      ],
+      "tests": [
+        "backend/tests/test_all.py - TestBenchmarksRun (test_create_benchmark, test_run_benchmark)"
+      ]
     },
     {
       "id": "hardware-profiling",

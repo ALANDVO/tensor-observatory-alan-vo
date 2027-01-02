@@ -32,7 +32,7 @@ class BenchmarkResponse(BaseModel):
     model_id: int
     name: str
     status: str
-    results_json: Optional[dict] = None
+    result_json: Optional[dict] = None
 
     model_config = {"protected_namespaces": (), "from_attributes": True}
 
@@ -48,7 +48,7 @@ class BenchmarkExportResponse(BaseModel):
     benchmark_id: int
     name: str
     status: str
-    results_json: Optional[dict] = None
+    result_json: Optional[dict] = None
     config: Optional[dict] = None
     exported_at: str
 
@@ -165,7 +165,7 @@ class BenchmarkResponse(BaseModel):
     model_id: int
     name: str
     status: str
-    results_json: Optional[dict] = None
+    result_json: Optional[dict] = None
 
     model_config = {"protected_namespaces": (), "from_attributes": True}
 
@@ -181,7 +181,7 @@ class BenchmarkExportResponse(BaseModel):
     benchmark_id: int
     name: str
     status: str
-    results_json: Optional[dict] = None
+    result_json: Optional[dict] = None
     config: Optional[dict] = None
     exported_at: str
 
@@ -291,9 +291,33 @@ async def list_benchmarks(
 @router.get("/{benchmark_id}", response_model=BenchmarkResponse)
 async def get_benchmark(
     benchmark_id: int,
+    db: AsyncSession = Depends(get_db),
 ) -> BenchmarkResponse:
     """Get benchmark by ID."""
-    ...
+    from app.models import Benchmark
+
+    result = await db.get(Benchmark, benchmark_id)
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Benchmark not found",
+        )
+    # Build response dict with proper field mapping
+    from pydantic import TypeAdapter
+    results_json_val = None
+    if isinstance(result.results_json, str):
+        results_json_val = json.loads(result.results_json)
+    else:
+        results_json_val = result.results_json
+    
+    response_data = TypeAdapter(BenchmarkResponse).validate_python({
+        "id": result.id,
+        "model_id": result.model_id,
+        "name": result.name,
+        "status": result.status,
+        "result_json": results_json_val,
+    })
+    return response_data
 
 
 @router.post("", response_model=BenchmarkResponse, status_code=status.HTTP_201_CREATED)
@@ -370,11 +394,17 @@ async def export_benchmark(
         else:
             config = result.config_json
 
+    # Parse results_json if it's a string
+    result_json = None
+    if isinstance(result.results_json, str):
+        import json
+        result_json = json.loads(result.results_json)
+
     return BenchmarkExportResponse(
         benchmark_id=result.id,
         name=result.name,
         status=result.status,
-        results_json=result.results_json,
+        result_json=result_json,
         config=config,
         exported_at=datetime.now(timezone.utc).isoformat(),
     )
