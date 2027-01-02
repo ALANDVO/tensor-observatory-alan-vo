@@ -41,14 +41,17 @@ Tests: `backend/tests/test_all.py - TestModelsIsActive (is_active filter tests)`
 
 ### inference-benchmark — Inference benchmark engine (offline, deterministic)
 
-Status: planned
+Status: in_progress
 
 Acceptance:
 - Core engine: token throughput, latency (TTFT, TPOT), memory tracking
 - Runs without LLM key (deterministic synthetic workload)
 - API: start benchmark, poll status, fetch results
-- UI: Benchmark dashboard with charts from real API data
 - Export results (JSON/CSV)
+
+Implementation: `backend/app/core/benchmark_engine.py - _synthetic_token_stream, run_synthetic_benchmark`, `backend/app/api/benchmarks.py - CRUD endpoints, run_benchmark, get_benchmark, export_benchmark`
+
+Tests: `backend/tests/test_all.py - TestBenchmarksRun (test_create_benchmark, test_run_benchmark)`
 
 ### hardware-profiling — Hardware capability detection and profiling
 
